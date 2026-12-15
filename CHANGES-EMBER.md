@@ -193,3 +193,66 @@ checks above were run on this machine; nothing was faked.
 - `CHANGES-EMBER.md` — this file, new.
 
 Nothing was committed, pushed, or re-pointed at a remote.
+
+---
+
+## Second pass — fresh eyes (appended)
+
+Scope: the same tree re-read in full (CSS, body copy, script, harness), without redoing F1–F13 above. The first-pass harness was run before any edit this pass (`45/45 passed`, exit 0) and only then were the fixes below applied. `README.md` is untouched this pass. No commit, push, remote, browser, or emulator was touched.
+
+### Fixes applied (second pass)
+
+- G1 Pending timers from the old board ran against the new board (supersedes N9). `trySwap()`'s 130 ms timer, if New board/mode was clicked inside the window, applied its swap-back to the freshly dealt board — a probe fixture shows one such swap (0,4)–(0,5) creating a vertical triple in column 4, leaving the new board starting with an unmatched run. `settle()`'s 300 ms timer likewise counted cascade goals against the new board's `goalType`, and its delayed `endCheck()` could fire on the new board. Fix: a `dealGen` counter (declared with the lab state) bumped in `deal()` and in the reshuffle handler; `trySwap()` and both `settle()` timers capture it and return early when it has moved, without touching `busy` (which then belongs to the new board). The reshuffle handler also clears `selected`, which previously survived onto the replacement board. The 30 ms simulation timer needs no guard: `greedyPlay()` saves state when it runs and restores it, and never touches the live `board` array.
+- G2 Taking the deal could soft-lock a dead board. `endCheck()` returns at `movesLeft <= 0` before its dead-board check, and the offer's buy handler added 5 moves without re-checking: on a dead board the player had moves but no legal swap and no visible Shuffle button, so the only way on was New board, losing all progress. Probe: 0/8,000 raw boards and 0/8,000 collapse-settled boards were dead (rare), but dead run-free boards exist — the diagonal `(r+c)%5` pattern has no runs and no legal swap. Fix in the buy handler: if `anyMoveExists(board)` is false, reveal Shuffle and focus it (mirroring `endCheck()`); otherwise focus the board.
+- G3 Overlay focus stranded on hidden buttons (supersedes N5). Four buttons hide themselves or their overlay when activated — Take the deal, Walk away, Deal a new board, Shuffle board — dumping keyboard focus to `<body>`; and when an overlay appeared, focus stayed on a board cell underneath it. Fix: `endCheck()` focuses the overlay's primary button (Take the deal for the offer, Deal a new board for win/lose, Shuffle board for a dead board); Walk away focuses Deal a new board in the result it shows; Take the deal focuses Shuffle or the first cell as in G2; Deal a new board and Shuffle focus the first cell after dealing (Shuffle hides itself).
+- G4 Board cells stayed activatable under an overlay. The overlay blocks the mouse (it covers the panel) but cells remain tab stops, so keyboard activation could select/swap behind the result and offer and re-run `endCheck()`. Fix: the board click handler returns early while `#offer` or `#result` has class `show`. Cells can still be tabbed to behind the overlay (G3 starts focus inside the overlay); activation is now inert.
+- G5 Fair meter fill failed graphical contrast. Every text pair passes AA in both modes (see Verified), but the fair fill `--k-green #35b558` on its `--panel-2 #efe6f2` track measured 2.19:1 in light mode (needs 3:1). Fix: `.meter.fair i` now uses `var(--green)` — 4.77:1 (light) and 8.76:1 (dark) against the track by the same formula; the stacked fill (`--accent` on track, 4.83:1 both modes) already passed and is unchanged. This is the one visible-style change this pass, alongside G6's JS-off-only note.
+- G6 No-JS lab state was unexplained. With JavaScript off, the board panel rendered empty with dead buttons (F9 covered only the claim grid). A `<noscript>` note under the panel now says the lab needs JavaScript and points at the verdict table. Invisible with JavaScript on.
+- G7 Simulation results were silent for screen readers. The outcome sentence in `#simNote` is now `aria-live="polite"`, so activating Run announces the wins/heartbreaks sentence instead of requiring navigation to the two number boxes.
+- G8 Run button could be re-activated during the simulation. The click handler now sets `disabled` while the two synchronous 1,000-board runs execute (~1 s per mode in Node), so a click queued during the freeze cannot start a second run.
+
+### Removals (disclosed, second pass)
+
+None. No content, layout, or row-order changes beyond G5's meter colour and G6's JS-off-only note. No code was deleted; the reshuffle handler gained the generation bump and selection clear from G1 and the focus line from G3.
+
+### Found, not fixed (second pass, mechanism stated)
+
+- N1 unchanged: "8,599 thresholds" still appears three times, each paired with "(levels 201–8,800)" — an inclusive 8,600 levels. No APK or findings doc is in the tree to settle which number is wrong (see N10).
+- Meter semantics: the bar has no `progressbar` role or `aria-valuenow`. The adjacent `#meterPct` text carries the same value in the accessibility tree, so the value is perceivable today; adding the role would require syncing `aria-valuenow` in both `updateMeter()` branches. The track-to-panel boundary is also low-contrast (~1.1:1); the track is identified by its label, fill, and percentage text. Left as is.
+- N2 (inline base64 hero), N3 (Google Fonts), N4 (no meta description/social tags), N6 (49 tab stops; roving tabindex would be a new interaction), N7 (dead `.k5` candy CSS, `.badge-pending`/`STATUS_LABEL.pending`, write-only `runs[]` in `findRuns()` and `chain` in `collapse()` — all re-verified present and harmless), N8 (two heartbreak definitions, loose tally label), and N10 (investigation numbers unverifiable against the APK from this tree) are unchanged from the first pass. N5 is superseded by G3/G4 and N9 by G1.
+- Cosmetic: `deal()` itself does not log; the New board and mode-switch handlers log after calling it, but the result overlay's Deal-a-new-board handler does not, so that path deals silently. Fixing it means moving log calls between handlers for no behavioural gain; left.
+- Theoretical: `collapse()` loops `while (true)` with no cascade cap. Non-termination needs random refills to produce runs forever (~probability zero), and a cap would alter legitimate long cascades; left uncapped.
+- At a 320 px viewport a board cell is ~39 px — above the WCAG 2.5.8 AA 24 px minimum, below the 44 px guideline. Enlarging means layout change, out of scope here.
+
+### Verified sound (second pass)
+
+- Contrast recomputed for every text pairing in both modes (WCAG relative luminance): all pass 4.5:1. Light minimums: accent on `--bg` 5.27:1, ink-soft on `--panel-2` 5.44:1; dark minimum: accent on `--panel` 5.32:1. Fixed-colour pairs also pass: HUD text on its composited stat background ≥7.23:1, offer text ≥11.83:1, gold button 8.05:1, white focus outline on cell backgrounds 14.13:1/15.89:1. The only sub-3:1 pair found anywhere was the G5 meter fill.
+- Tag balance clean after edits (Python `html.parser`: no errors, nothing unclosed); still 39 ids, no duplicates. No `outline: none` anywhere; the only `:focus-visible` rule is the cell outline above.
+- Injection sinks re-traced: `innerHTML` remains clear-only or static-template use; all dynamic text goes through `textContent`/text nodes. No user input exists on the page.
+- Copy/structure counts still agree: six claims (2 board / 2 money / 2 tuning), nine verdict rows, four method steps, three hero facts, "+5 moves · 9 gold bars" matching the buy handler's `movesLeft += 5`.
+- `greedyPlay()` restores mode, moves, collected, and goal type and never touches the live board/score/refill counters (code trace plus the first-pass state-restore check).
+
+### Tests and checks — exact results (second pass)
+
+`tests/ember-checks.mjs` gained 35 checks (14 static, 21 functional with fake timers, a fake DOM, and the real extracted `endCheck`/handlers/`trySwap`/`settle`): generation guard present in `deal`/reshuffle/`trySwap`/`settle`; a stale swap timer leaving a fresh board byte-identical while live swap/settle controls still count and settle; stale settle timer doing no collapse/render/finish; all four `endCheck()` outcomes showing the right overlay with focus on the right button (dead-board scenario uses the real `anyMoveExists` on the `(r+c)%5` fixture); buy-on-live vs buy-on-dead board behaviour; Walk away and Deal-a-new-board focus; board clicks inert under each overlay yet selecting/swapping normally without one; reshuffle bumping the generation, clearing selection, hiding itself, and focusing the board; meter-fill contrast ≥3:1 in both modes; noscript lab note; live-region note; run-button disable. One harness-only bug was found and fixed while writing these (the fake handler scope initially lacked `N`); shipped code was unaffected.
+
+- `node candy-crush-rea/tests/ember-checks.mjs` → `ember-checks: 80/80 passed`, exit 0 (45 first-pass + 35 second-pass checks). This run's greedy fair simulation: wins=963, heartbreaks=26 per 1,000 in 890 ms (Node; counts vary by run, the ≥800-wins assertion is the pin).
+- `node --check` on the script extracted from `index.html` → syntax OK. Harness syntax check → OK.
+- Python `html.parser` tag-balance check after edits → errors: none; unclosed at EOF: none.
+- Pre-fix probes (Node, scratch scripts kept outside the repo): all-pairs contrast table above; dead boards 0/8,000 raw and 0/8,000 settled, with five `(ar+bc)%5` formula boards all run-free and dead; adjacent-swap-creates-run found on probe boards (fixture reused in the harness); baseline first-pass harness 45/45 before edits.
+
+No build exists to run (static single-file page). Feasible checks above were run on this machine; nothing was faked.
+
+### Unverified, plainly (second pass)
+
+- Real-browser behaviour of the new focus moves (`focus()` and `:focus-visible` presentation differ per browser/input modality), tab traversal around overlays with a real keyboard or screen reader, lab animation timing, and the simulation's wall-clock time in a browser. All focus/timer behaviour is pinned only against fake DOM/timers in Node. No browser or emulator was started.
+- GitHub Pages serving and the live Google Fonts fetch.
+- Every REA investigation claim against the actual APK (see N1, N10).
+
+### Files changed (second pass)
+
+- `index.html` — G1–G8 (now 1,060 lines, 322,553 bytes).
+- `tests/ember-checks.mjs` — second-pass section added (now 475 lines, 80 checks total).
+- `CHANGES-EMBER.md` — this section appended; the first-pass section above is unchanged.
+
+Nothing was committed, pushed, or re-pointed at a remote.

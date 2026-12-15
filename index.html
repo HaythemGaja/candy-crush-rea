@@ -247,7 +247,7 @@
       .meter-row { display: grid; grid-template-columns: 92px 1fr 52px; align-items: center; gap: 10px; margin-top: 10px; font-size: 14px; font-weight: 700; }
       .meter { height: 12px; background: var(--panel-2); border-radius: 999px; overflow: hidden; }
       .meter i { display: block; height: 100%; border-radius: 999px; background: var(--accent); width: 0%; }
-      .meter.fair i { background: var(--k-green); }
+      .meter.fair i { background: var(--green); }
       .meter-note { font-size: 13.5px; color: var(--ink-soft); margin-top: 8px; }
       .sim-out { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
       .sim-box { background: var(--panel-2); border-radius: 12px; padding: 12px 14px; }
@@ -391,6 +391,7 @@
                 </div>
               </div>
             </div>
+            <noscript><p class="lab-note">The lab needs JavaScript to deal and play boards. The verdict table further down summarises the investigation without it.</p></noscript>
             <div class="board-controls">
               <button class="btn btn-primary" id="newBoard">New board</button>
               <button class="btn btn-ghost" id="reshuffle" style="display:none;">Shuffle board</button>
@@ -423,7 +424,7 @@
               <div style="margin-top:14px;">
                 <button class="btn btn-primary" id="runSim">Run 1,000 boards each</button>
               </div>
-              <p class="meter-note" id="simNote">Simulated with a simple greedy player — it shows what the <em>dealing</em> does, not player skill.</p>
+              <p class="meter-note" id="simNote" aria-live="polite">Simulated with a simple greedy player — it shows what the <em>dealing</em> does, not player skill.</p>
             </div>
 
             <div class="side-card">
@@ -627,6 +628,7 @@
       var board = [], movesLeft = START_MOVES, collected = 0, score = 0;
       var goalType = 0, mode = "fair", selected = null, busy = false;
       var refillTotal = 0, refillNeeded = 0;
+      var dealGen = 0; // bumped whenever the board is replaced; stale timers bail out
       var session = { fair: 0, stacked: 0, near: 0, spend: 0 };
       var boardEl = document.getElementById("board");
 
@@ -802,6 +804,7 @@
         return totalMatched;
       }
       function settle(after) {
+        var gen = dealGen;
         var runs = findRuns(board);
         var keys = Object.keys(runs);
         if (!keys.length) { busy = false; after && after(); return; }
@@ -815,6 +818,7 @@
         });
         updateMeter();
         setTimeout(function () {
+          if (gen !== dealGen) return;
           var dropSet = {};
           var stats = { matched: 0, goalMatched: 0, refills: 0, refillGoal: 0 };
           var before = board.map(function (row) { return row.slice(); });
@@ -829,7 +833,7 @@
             if (before[r][c] !== board[r][c]) dropSet[r + "," + c] = true;
           render(dropSet);
           updateMeter();
-          setTimeout(function () { settle(after); }, 240);
+          setTimeout(function () { if (gen !== dealGen) return; settle(after); }, 240);
         }, 300);
       }
       function endCheck() {
@@ -840,6 +844,7 @@
               ? "Fair deck, honest win — " + score + " points with " + movesLeft + " moves to spare."
               : "You beat the stacked deck this time — " + score + " points, " + movesLeft + " moves to spare. It doesn't always go that way.";
           $("result").classList.add("show");
+          $("resultAgain").focus();
           log("Board cleared in " + mode + " mode. Score " + score + ".");
           return true;
         }
@@ -852,6 +857,7 @@
               "You needed " + short + " more " + ["red", "orange", "yellow", "green", "blue"][goalType] +
               " candies. So close. Don't let this one slip away…";
             $("offer").classList.add("show");
+            $("offerBuy").focus();
             log("Out of moves — " + short + " short. And right on cue: the offer.", true);
           } else {
             if (short <= 3) { session.near++; updateTally(); }
@@ -860,12 +866,14 @@
               "You finished " + short + " candies short of the goal" +
               (mode === "fair" ? ". Fair deck: no pitch, no pressure — that's the whole difference." : ".");
             $("result").classList.add("show");
+            $("resultAgain").focus();
             log("Out of moves in " + mode + " mode — " + short + " short.");
           }
           return true;
         }
         if (!anyMoveExists(board)) {
           $("reshuffle").style.display = "";
+          $("reshuffle").focus();
           log("No moves left on this board — hit Shuffle board.", true);
         }
         return false;
@@ -875,7 +883,9 @@
         busy = true;
         var t = board[r1][c1]; board[r1][c1] = board[r2][c2]; board[r2][c2] = t;
         render(null);
+        var gen = dealGen;
         setTimeout(function () {
+          if (gen !== dealGen) return;
           if (!Object.keys(findRuns(board)).length) {
             t = board[r1][c1]; board[r1][c1] = board[r2][c2]; board[r2][c2] = t;
             render(null); busy = false;
@@ -887,6 +897,7 @@
         }, 130);
       }
       boardEl.addEventListener("click", function (e) {
+        if ($("offer").classList.contains("show") || $("result").classList.contains("show")) return;
         var cell = e.target.closest(".cell");
         if (!cell || busy) return;
         var r = +cell.getAttribute("data-r"), c = +cell.getAttribute("data-c");
@@ -900,6 +911,7 @@
       });
 
       function deal() {
+        dealGen++;
         goalType = randType();
         movesLeft = START_MOVES; collected = 0; score = 0;
         refillTotal = 0; refillNeeded = 0; selected = null; busy = false;
@@ -926,16 +938,25 @@
       $("modeStacked").addEventListener("click", function () { setMode("stacked"); });
       $("newBoard").addEventListener("click", function () { deal(); log("Fresh board dealt (" + mode + " mode)."); });
       $("reshuffle").addEventListener("click", function () {
+        dealGen++;
+        selected = null;
         var guard = 0;
         do { board = newBoardArray(false); guard++; } while (!anyMoveExists(board) && guard < 60);
         $("reshuffle").style.display = "none";
         render(null);
+        boardEl.children[0] && boardEl.children[0].focus();
       });
       $("offerBuy").addEventListener("click", function () {
         session.spend++; updateTally();
         movesLeft += 5;
         $("offer").classList.remove("show");
         render(null);
+        if (!anyMoveExists(board)) {
+          $("reshuffle").style.display = "";
+          $("reshuffle").focus();
+        } else {
+          boardEl.children[0] && boardEl.children[0].focus();
+        }
         log("You took the deal: +5 moves for 9 gold bars. In the real game, that moment — the timing, the price — is exactly what REA is hunting in the APK.", true);
       });
       $("offerQuit").addEventListener("click", function () {
@@ -943,8 +964,12 @@
         $("resultTitle").textContent = "You walked away";
         $("resultText").textContent = "Level lost, wallet intact. The offer only appears in stacked mode, at your most frustrated moment — by design of this demo, and (allegedly) of the real thing.";
         $("result").classList.add("show");
+        $("resultAgain").focus();
       });
-      $("resultAgain").addEventListener("click", function () { deal(); });
+      $("resultAgain").addEventListener("click", function () {
+        deal();
+        boardEl.children[0] && boardEl.children[0].focus();
+      });
 
       /* ---------- Monte Carlo: greedy autoplayer, 1000 boards/mode ---------- */
       function greedyPlay(simMode) {
@@ -1010,6 +1035,7 @@
       }
       $("runSim").addEventListener("click", function () {
         $("runSim").textContent = "Running…";
+        $("runSim").disabled = true;
         setTimeout(function () {
           var f = greedyPlay("fair");
           var s = greedyPlay("stacked");
@@ -1021,6 +1047,7 @@
             " one-move-short heartbreaks against the fair deck's " + f.heartbreaks +
             ". Every heartbreak is a moment a real game can sell you the way out.";
           $("runSim").textContent = "Run it again";
+          $("runSim").disabled = false;
         }, 30);
       });
 

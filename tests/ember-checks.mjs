@@ -203,6 +203,270 @@ return { render, updateMeter, set: (s) => { if ('mode' in s) mode = s.mode; if (
   check('meter shows refill share once data exists', meterFill.style.width === '50%' && meterPct.textContent === '50%' && meterWrap.className === 'meter fair');
 }
 
+/* ---------------- second perfecting pass ---------------- */
+{
+  function makeEl() {
+    const el = { className: '', style: {}, textContent: '', focused: false, listeners: {}, _cls: new Set() };
+    el.classList = {
+      add: (s) => { el._cls.add(s); },
+      remove: (s) => { el._cls.delete(s); },
+      contains: (s) => el._cls.has(s),
+    };
+    el.focus = () => { el.focused = true; };
+    el.addEventListener = (ev, fn) => { el.listeners[ev] = fn; };
+    return el;
+  }
+  function makeTimers() {
+    const queue = [];
+    return {
+      setTimeout: (fn) => { queue.push(fn); return queue.length; },
+      fireNext: () => { const fn = queue.shift(); if (fn) fn(); },
+    };
+  }
+  // Run-free board with a legal move; swapping (0,4)-(0,5) makes a vertical triple in column 4.
+  const liveBoard = [[0,1,1,3,0,1,1],[4,1,2,4,1,1,2],[1,0,2,2,1,3,3],[2,2,3,4,3,0,2],[3,4,0,2,1,2,4],[0,1,0,4,1,2,3],[4,3,3,2,2,1,0]];
+  // Diagonal pattern: run-free and dead (no adjacent swap makes a run).
+  const deadBoard = Array.from({ length: 7 }, (_, r) => Array.from({ length: 7 }, (_, c) => (r + c) % 5));
+
+  /* static checks */
+  check('fair meter fill uses the AA green variable', html.includes('.meter.fair i { background: var(--green); }'));
+  {
+    const lightBlock = html.match(/:root \{([\s\S]*?)\n      \}/)[1];
+    const darkBlock = html.match(/prefers-color-scheme: dark\) \{\s*:root \{([\s\S]*?)\n        \}/)[1];
+    const varOf = (block, name) => { const m = block.match(new RegExp(name + ':\\s*(#[0-9a-fA-F]{6})')); return m && m[1]; };
+    const fairL = contrast(varOf(lightBlock, '--green'), varOf(lightBlock, '--panel-2'));
+    const fairD = contrast(varOf(darkBlock, '--green'), varOf(darkBlock, '--panel-2'));
+    const stackL = contrast(varOf(lightBlock, '--accent'), varOf(lightBlock, '--panel-2'));
+    const stackD = contrast(varOf(darkBlock, '--accent'), varOf(darkBlock, '--panel-2'));
+    check('light fair meter fill meets 3:1 against its track', fairL >= 3, `ratio=${fairL.toFixed(2)}`);
+    check('dark fair meter fill meets 3:1 against its track', fairD >= 3, `ratio=${fairD.toFixed(2)}`);
+    check('stacked meter fill meets 3:1 against its track in both modes', stackL >= 3 && stackD >= 3, `light=${stackL.toFixed(2)} dark=${stackD.toFixed(2)}`);
+  }
+  check('noscript note covers the lab', html.includes('The lab needs JavaScript to deal and play boards.'));
+  check('simulation note is a polite live region', html.includes('id="simNote" aria-live="polite"'));
+  check('deal bumps the timer generation', fnRegion('deal').includes('dealGen++'));
+  {
+    const rStart = script.indexOf('$("reshuffle").addEventListener');
+    const reshuffleRegion = script.slice(rStart, script.indexOf('$("offerBuy").addEventListener', rStart));
+    check('reshuffle bumps the timer generation', reshuffleRegion.includes('dealGen++;'));
+    check('reshuffle clears the selection', reshuffleRegion.includes('selected = null;'));
+    const settleRegion = script.slice(script.indexOf('function settle('), script.indexOf('function endCheck('));
+    check('settle guards both timers with the generation', settleRegion.includes('var gen = dealGen;') && (settleRegion.match(/gen !== dealGen/g) || []).length === 2);
+    check('trySwap guards its timer with the generation', fnRegion('trySwap').includes('gen !== dealGen'));
+    check('board clicks bail out under an overlay', script.includes('$("offer").classList.contains("show")') && script.includes('$("result").classList.contains("show")'));
+    const oStart = script.indexOf('$("offerBuy").addEventListener');
+    const offerBuyRegion = script.slice(oStart, script.indexOf('$("offerQuit").addEventListener', oStart));
+    check('taking the deal checks for a dead board', offerBuyRegion.includes('anyMoveExists(board)') && offerBuyRegion.includes('$("reshuffle").style.display = ""'));
+    const simRegion = script.slice(script.indexOf('$("runSim").addEventListener'));
+    check('run button disables while simulating', simRegion.includes('.disabled = true') && simRegion.includes('.disabled = false'));
+  }
+
+  /* functional: trySwap timer generation guard */
+  const trySwapCode = `
+let N = 7, movesLeft = 20, busy = false, dealGen = 0, settleCalls = 0, renderCalls = 0;
+let board = ${JSON.stringify(liveBoard)};
+function render() { renderCalls++; }
+function settle() { settleCalls++; }
+${extract('findRuns')}
+${extract('trySwap')}
+return { trySwap, setBoard: (b) => { board = b; }, getBoard: () => board,
+  setGen: (g) => { dealGen = g; }, setBusy: (v) => { busy = v; },
+  runsNow: () => Object.keys(findRuns(board)).length,
+  get: () => ({ movesLeft, busy, settleCalls, renderCalls }) };
+`;
+  const tryTimers = makeTimers();
+  const T = new Function('setTimeout', trySwapCode)(tryTimers.setTimeout);
+  check('stale-swap fixture board starts run-free', T.runsNow() === 0);
+  T.trySwap(0, 4, 0, 5);
+  const renderAfterSwap = T.get().renderCalls;
+  T.setBoard(JSON.parse(JSON.stringify(liveBoard)));
+  T.setGen(1); T.setBusy(false);
+  tryTimers.fireNext();
+  check('stale trySwap timer leaves the freshly dealt board untouched',
+    JSON.stringify(T.getBoard()) === JSON.stringify(liveBoard) && T.get().settleCalls === 0 && T.get().renderCalls === renderAfterSwap);
+  check('stale trySwap timer does not touch new-board busy or moves', T.get().busy === false && T.get().movesLeft === 20);
+  T.setBusy(false);
+  T.trySwap(0, 4, 0, 5);
+  tryTimers.fireNext();
+  check('live trySwap timer counts a matching move and settles', T.get().movesLeft === 19 && T.get().settleCalls === 1);
+  T.setBoard(JSON.parse(JSON.stringify(deadBoard)));
+  T.setBusy(false);
+  T.trySwap(0, 0, 0, 1);
+  tryTimers.fireNext();
+  check('live trySwap timer swaps back a non-matching move',
+    JSON.stringify(T.getBoard()) === JSON.stringify(deadBoard) && T.get().movesLeft === 19 && T.get().busy === false && T.get().settleCalls === 1);
+
+  /* functional: settle timer generation guard */
+  const settleBoard0 = Array.from({ length: 7 }, (_, r) => Array.from({ length: 7 }, (_, c) => (r + c) % 5));
+  settleBoard0[6][0] = settleBoard0[6][1] = settleBoard0[6][2] = 1; settleBoard0[5][0] = 1; settleBoard0[4][0] = 1;
+  const freshBoard = Array.from({ length: 7 }, (_, r) => Array.from({ length: 7 }, (_, c) => (r + 2 * c) % 5));
+  const settleBoardEl = { children: Array.from({ length: 49 }, () => ({ firstChild: makeEl() })) };
+  const settleCode = `
+let N = 7, goalType = 1, collected = 0, score = 0, busy = true, dealGen = 0;
+let board = ${JSON.stringify(settleBoard0)};
+let collapseCalls = 0, renderCalls = 0, afterCalls = 0;
+function render() { renderCalls++; }
+function updateMeter() {}
+function collapse() { collapseCalls++; }
+${extract('findRuns')}
+${extract('settle')}
+return { runSettle: () => settle(() => { afterCalls++; }),
+  set: (s) => {
+    if ('board' in s) board = s.board;
+    if ('collected' in s) collected = s.collected;
+    if ('score' in s) score = s.score;
+    if ('busy' in s) busy = s.busy;
+    if ('dealGen' in s) dealGen = s.dealGen;
+  },
+  get: () => ({ collected, score, collapseCalls, renderCalls, afterCalls }) };
+`;
+  const settleTimers = makeTimers();
+  const S2 = new Function('boardEl', 'setTimeout', settleCode)(settleBoardEl, settleTimers.setTimeout);
+  S2.runSettle();
+  S2.set({ board: JSON.parse(JSON.stringify(freshBoard)), collected: 0, score: 0, busy: false, dealGen: 1 });
+  settleTimers.fireNext();
+  check('stale settle timer does not collapse, render, or finish the old board',
+    S2.get().collapseCalls === 0 && S2.get().renderCalls === 0 && S2.get().afterCalls === 0);
+  check('stale settle timer leaves new-board tallies untouched', S2.get().collected === 0 && S2.get().score === 0);
+  const settleTimers2 = makeTimers();
+  const S3 = new Function('boardEl', 'setTimeout', settleCode)(settleBoardEl, settleTimers2.setTimeout);
+  S3.runSettle();
+  settleTimers2.fireNext();
+  check('live settle timer collapses once and re-renders', S3.get().collapseCalls === 1 && S3.get().renderCalls === 1);
+
+  /* functional: endCheck overlays take focus (real anyMoveExists on the dead fixture) */
+  const endEls = {};
+  for (const id of ['resultTitle', 'resultText', 'result', 'offerText', 'offer', 'reshuffle', 'resultAgain', 'offerBuy']) endEls[id] = makeEl();
+  const endCode = `
+let N = 7, GOAL_COUNT = 22, mode = 'fair', movesLeft = 10, collected = 0, goalType = 1, score = 0;
+let board = ${JSON.stringify(deadBoard)};
+let session = { near: 0 };
+function updateTally() {}
+function log() {}
+${extract('findRuns')}
+${extract('anyMoveExists')}
+${extract('endCheck')}
+return { endCheck, near: () => session.near, set: (s) => {
+  if ('mode' in s) mode = s.mode;
+  if ('movesLeft' in s) movesLeft = s.movesLeft;
+  if ('collected' in s) collected = s.collected;
+} };
+`;
+  const E = new Function('$', endCode)((id) => endEls[id]);
+  const resetEnd = () => { for (const el of Object.values(endEls)) { el.focused = false; el._cls.clear(); el.style = {}; } };
+  E.set({ mode: 'fair', movesLeft: 3, collected: 22 });
+  check('win overlay shows and receives focus', E.endCheck() === true && endEls.result.classList.contains('show') && endEls.resultAgain.focused === true);
+  resetEnd();
+  E.set({ mode: 'stacked', movesLeft: 0, collected: 19 });
+  check('stacked short loss shows offer, focuses Take the deal, counts heartbreak',
+    E.endCheck() === true && endEls.offer.classList.contains('show') && endEls.offerBuy.focused === true && E.near() === 1);
+  resetEnd();
+  E.set({ mode: 'fair', movesLeft: 0, collected: 20 });
+  check('fair short loss shows result and focuses Deal a new board',
+    E.endCheck() === true && endEls.result.classList.contains('show') && endEls.resultAgain.focused === true && E.near() === 2);
+  resetEnd();
+  E.set({ mode: 'fair', movesLeft: 5, collected: 0 });
+  check('dead board reveals and focuses Shuffle board',
+    E.endCheck() === false && endEls.reshuffle.style.display === '' && endEls.reshuffle.focused === true);
+
+  /* functional: offer/result button handlers (real anyMoveExists) */
+  const handlerEls = {};
+  for (const id of ['offerBuy', 'offer', 'offerQuit', 'result', 'resultTitle', 'resultText', 'resultAgain', 'reshuffle']) handlerEls[id] = makeEl();
+  handlerEls.reshuffle.style.display = 'none';
+  const handlerBoardEl = { children: [makeEl(), makeEl()] };
+  const handlerStart = script.indexOf('$("offerBuy").addEventListener');
+  const handlerRegion = script.slice(handlerStart, script.indexOf('\n      /* ---------- Monte Carlo', handlerStart));
+  const handlerCode = `
+let N = 7, movesLeft = 0;
+let session = { spend: 0 };
+let renderCalls = 0, dealCalls = 0;
+let board = ${JSON.stringify(liveBoard)};
+function updateTally() {}
+function render() { renderCalls++; }
+function deal() { dealCalls++; }
+function log() {}
+${extract('findRuns')}
+${extract('anyMoveExists')}
+${handlerRegion}
+return { setBoard: (b) => { board = b; }, get: () => ({ movesLeft, spend: session.spend, renderCalls, dealCalls }) };
+`;
+  const H = new Function('$', 'boardEl', handlerCode)((id) => handlerEls[id], handlerBoardEl);
+  handlerEls.offer.classList.add('show');
+  handlerEls.offerBuy.listeners.click();
+  check('taking the deal on a live board resumes play and focuses the board',
+    H.get().movesLeft === 5 && H.get().spend === 1 && !handlerEls.offer.classList.contains('show') &&
+    H.get().renderCalls === 1 && handlerBoardEl.children[0].focused === true && handlerEls.reshuffle.style.display === 'none');
+  handlerBoardEl.children[0].focused = false;
+  handlerEls.offer.classList.add('show');
+  H.setBoard(JSON.parse(JSON.stringify(deadBoard)));
+  handlerEls.offerBuy.listeners.click();
+  check('taking the deal on a dead board reveals and focuses Shuffle board',
+    H.get().movesLeft === 10 && H.get().spend === 2 && !handlerEls.offer.classList.contains('show') &&
+    handlerEls.reshuffle.style.display === '' && handlerEls.reshuffle.focused === true && handlerBoardEl.children[0].focused === false);
+  handlerEls.reshuffle.focused = false;
+  handlerEls.reshuffle.style.display = 'none';
+  handlerEls.offer.classList.add('show');
+  handlerEls.offerQuit.listeners.click();
+  check('walking away shows the result overlay and focuses Deal a new board',
+    !handlerEls.offer.classList.contains('show') && handlerEls.result.classList.contains('show') &&
+    handlerEls.resultTitle.textContent === 'You walked away' && handlerEls.resultAgain.focused === true);
+  handlerEls.resultAgain.focused = false;
+  handlerBoardEl.children[0].focused = false;
+  const dealCallsBefore = H.get().dealCalls;
+  handlerEls.resultAgain.listeners.click();
+  check('Deal a new board deals and focuses the board',
+    H.get().dealCalls === dealCallsBefore + 1 && handlerBoardEl.children[0].focused === true);
+
+  /* functional: board click guard under overlays */
+  const clickEls = { offer: makeEl(), result: makeEl() };
+  let clickFn = null;
+  const clickBoardEl = { addEventListener(ev, fn) { clickFn = fn; } };
+  const clickStart = script.indexOf('boardEl.addEventListener("click"');
+  const clickRegion = script.slice(clickStart, script.indexOf('function deal()', clickStart));
+  const clickCode = `
+let selected = null, busy = false, renderCalls = 0, swapCalls = 0;
+function render() { renderCalls++; }
+function trySwap() { swapCalls++; }
+${clickRegion}
+return { getSelected: () => selected, getCounts: () => ({ renderCalls, swapCalls }) };
+`;
+  const C = new Function('$', 'boardEl', clickCode)((id) => clickEls[id], clickBoardEl);
+  const cellEvent = (r, c) => ({ target: { closest: () => ({ getAttribute: (k) => (k === 'data-r' ? String(r) : String(c)) }) } });
+  clickEls.offer.classList.add('show');
+  clickFn(cellEvent(0, 0));
+  check('board clicks are ignored while the offer overlay is shown', C.getSelected() === null && C.getCounts().renderCalls === 0);
+  clickEls.offer.classList.remove('show');
+  clickEls.result.classList.add('show');
+  clickFn(cellEvent(0, 1));
+  check('board clicks are ignored while the result overlay is shown', C.getSelected() === null && C.getCounts().renderCalls === 0);
+  clickEls.result.classList.remove('show');
+  clickFn(cellEvent(1, 2));
+  check('board click selects a cell when no overlay is shown', JSON.stringify(C.getSelected()) === '[1,2]' && C.getCounts().renderCalls === 1);
+  clickFn(cellEvent(1, 3));
+  check('adjacent board click still swaps when no overlay is shown', C.getCounts().swapCalls === 1 && C.getSelected() === null);
+
+  /* functional: reshuffle handler (stubbed dealing, focused-button case) */
+  const reshuffleEl = makeEl();
+  reshuffleEl.style.display = '';
+  const reshuffleBoardEl = { children: [makeEl(), makeEl()] };
+  const reshuffleStart = script.indexOf('$("reshuffle").addEventListener');
+  const reshuffleRegionFn = script.slice(reshuffleStart, script.indexOf('$("offerBuy").addEventListener', reshuffleStart));
+  const reshuffleCode = `
+let dealGen = 0, selected = [1, 1];
+let board = null;
+function render() {}
+function newBoardArray() { return ${JSON.stringify(liveBoard)}; }
+function anyMoveExists() { return true; }
+${reshuffleRegionFn}
+return { get: () => ({ dealGen, selected }) };
+`;
+  const R = new Function('$', 'boardEl', reshuffleCode)((id) => (id === 'reshuffle' ? reshuffleEl : makeEl()), reshuffleBoardEl);
+  reshuffleEl.listeners.click();
+  check('reshuffle bumps generation, clears selection, hides itself, and focuses the board',
+    R.get().dealGen === 1 && R.get().selected === null &&
+    reshuffleEl.style.display === 'none' && reshuffleBoardEl.children[0].focused === true);
+}
+
 console.log(`ember-checks: ${total - failures.length}/${total} passed`);
 if (failures.length) {
   for (const f of failures) console.log('FAIL: ' + f);
