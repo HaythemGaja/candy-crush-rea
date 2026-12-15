@@ -756,7 +756,9 @@
             ? "Fair deck: refills hover at the honest 1-in-5 rate, start to finish."
             : stackedActive()
               ? "The squeeze is ON: late level, goal in reach — watch how rarely your color shows up now."
-              : "Stacked deck — but the squeeze hasn't started. It waits until the last 40% of your moves.";
+              : collected >= GOAL_COUNT
+                ? "Stacked deck: goal reached. The meter above keeps this board's full refill record."
+                : "Stacked deck — but the squeeze hasn't started. It waits until the last 40% of your moves.";
       }
       function log(msg, hot) {
         var d = document.createElement("div");
@@ -924,6 +926,7 @@
         render(null); updateMeter(); updateTally();
       }
       function setMode(m) {
+        if (m === mode) return; // already-active toggle: keep the board in play
         mode = m;
         $("modeFair").setAttribute("aria-pressed", m === "fair" ? "true" : "false");
         $("modeStacked").setAttribute("aria-pressed", m === "stacked" ? "true" : "false");

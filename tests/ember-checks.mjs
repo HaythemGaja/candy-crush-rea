@@ -467,6 +467,73 @@ return { get: () => ({ dealGen, selected }) };
     reshuffleEl.style.display === 'none' && reshuffleBoardEl.children[0].focused === true);
 }
 
+/* ---------------- third pass — targeted (buildability, README, game logic) ---------------- */
+{
+  function makeEl3() {
+    const el = { className: '', style: {}, textContent: '', attrs: {}, listeners: {} };
+    el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
+    el.addEventListener = (ev, fn) => { el.listeners[ev] = fn; };
+    return el;
+  }
+  check('setMode ignores the already-active mode', script.includes('if (m === mode) return;'));
+  {
+    const modeEls = { modeFair: makeEl3(), modeStacked: makeEl3(), modeBlurb: makeEl3() };
+    modeEls.modeFair.attrs['aria-pressed'] = 'true';
+    const setModeRegion = script.slice(script.indexOf('function setMode('), script.indexOf('$("newBoard").addEventListener'));
+    const modeCode = `
+let mode = 'fair', dealCalls = 0, logCalls = 0;
+function deal() { dealCalls++; }
+function log() { logCalls++; }
+${setModeRegion}
+return { get: () => ({ mode, dealCalls, logCalls }) };
+`;
+    const M3 = new Function('$', modeCode)((id) => modeEls[id]);
+    modeEls.modeFair.listeners.click();
+    check('clicking the active mode deals no new board', M3.get().dealCalls === 0 && M3.get().mode === 'fair');
+    modeEls.modeStacked.listeners.click();
+    check('switching mode deals once and updates the toggle state',
+      M3.get().dealCalls === 1 && M3.get().mode === 'stacked' &&
+      modeEls.modeStacked.attrs['aria-pressed'] === 'true' && modeEls.modeFair.attrs['aria-pressed'] === 'false' &&
+      modeEls.modeBlurb.textContent.includes('~4× rarer'));
+    modeEls.modeStacked.listeners.click();
+    check('re-clicking the now-active mode deals no new board', M3.get().dealCalls === 1 && M3.get().logCalls === 1);
+  }
+  {
+    const meterEls = { meterFill: makeEl3(), meterPct: makeEl3(), meterWrap: makeEl3(), meterNote: makeEl3() };
+    const meterCode = `
+let START_MOVES = 25, GOAL_COUNT = 22;
+let mode = 'stacked', movesLeft = 20, collected = 0;
+let refillTotal = 10, refillNeeded = 2, goalType = 0;
+${extract('neededType')}
+${extract('stackedActive')}
+${extract('updateMeter')}
+return { updateMeter, set: (s) => {
+  if ('mode' in s) mode = s.mode;
+  if ('movesLeft' in s) movesLeft = s.movesLeft;
+  if ('collected' in s) collected = s.collected;
+} };
+`;
+    const UM = new Function('$', meterCode)((id) => meterEls[id]);
+    const note = () => meterEls.meterNote.textContent;
+    UM.set({ mode: 'stacked', movesLeft: 5, collected: 22 });
+    UM.updateMeter();
+    check('stacked win late does not claim the squeeze never started',
+      note().includes('goal reached') && !note().includes("hasn't started"), note());
+    UM.set({ mode: 'stacked', movesLeft: 5, collected: 19 });
+    UM.updateMeter();
+    check('stacked squeeze-on note unchanged before the goal',
+      note().includes('squeeze is ON'), note());
+    UM.set({ mode: 'stacked', movesLeft: 20, collected: 3 });
+    UM.updateMeter();
+    check('stacked early note still says the squeeze has not started',
+      note().includes("hasn't started"), note());
+    UM.set({ mode: 'stacked', movesLeft: 20, collected: 22 });
+    UM.updateMeter();
+    check('stacked early win also reads as goal reached, not squeeze pending',
+      note().includes('goal reached'), note());
+  }
+}
+
 console.log(`ember-checks: ${total - failures.length}/${total} passed`);
 if (failures.length) {
   for (const f of failures) console.log('FAIL: ' + f);

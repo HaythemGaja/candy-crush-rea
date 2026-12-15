@@ -256,3 +256,60 @@ No build exists to run (static single-file page). Feasible checks above were run
 - `CHANGES-EMBER.md` — this section appended; the first-pass section above is unchanged.
 
 Nothing was committed, pushed, or re-pointed at a remote.
+
+---
+
+## Third pass — targeted (appended)
+
+Scope: same tree, themes only — clean-checkout buildability, README accuracy, and game-logic correctness a player could hit. Passes 1–2 (F1–F13, G1–G8) were read and not redone; every item below was probed on the pre-fix code before any edit. Baseline before edits: `ember-checks: 80/80 passed`, exit 0. `README.md` is untouched this pass: every claim in it was checked against the page and none was wrong (see Verified sound). No commit, push, remote, browser, or emulator was touched. No `.git` directory exists in this workspace copy, so no history or remote state was available to inspect.
+
+### Fixes applied (third pass)
+
+- H1 Clicking the already-active mode toggle silently wiped the board in play. `setMode()` (`index.html` L929) unconditionally called `deal()`, so pressing Fair while already in Fair (or Stacked while in Stacked) replaced the board, reset moves/collected/score, and incremented the session "played" tally — a misclick or a click to confirm the current mode lost all progress. Probe on the original code (extracted `setMode` + real button handlers, stubbed `deal`): clicking Fair with `mode === "fair"` dealt once (`dealCalls=1`). Fix: `if (m === mode) return;` at the top of `setMode()`; the aria-pressed state and blurb are already correct for the active mode, and the New board button still redeals on purpose. Switching modes still deals exactly once.
+- H2 The near-miss meter claimed the squeeze "hasn't started" after the player had just won a late stacked board. `updateMeter()` chose its note with `stackedActive()`, which is false once `collected >= GOAL_COUNT` — so on a stacked win with ≤10 moves left (the squeeze window), the note read "Stacked deck — but the squeeze hasn't started. It waits until the last 40% of your moves," the opposite of what just happened. Reachability probe (greedy stacked simulation, 1,000 boards, instrumented for moves left at the win): 745 wins, 330 of them (44%) ending with `movesLeft <= 10`; in manual play the same state is reached through `settle()` → `endCheck()` (win overlay) → `updateMeter()`, and already during the winning cascade's first wave. Fix at `index.html` L759–761: a goal-reached branch ("Stacked deck: goal reached. The meter above keeps this board's full refill record.") that is neutral about whether the squeeze ran, so early wins don't falsely claim it ran either. The squeeze-on and not-started branches are byte-identical to before.
+
+This pass's only visible change is H2's corrected status sentence in states that previously showed a false one. No layout, content-order, or other copy changes.
+
+### Removals (disclosed, third pass)
+
+None. No code or content was deleted; H1 adds a one-line guard and H2 adds one ternary branch.
+
+### Found, not fixed (third pass, mechanism stated)
+
+- Session tally counts deals, including the load-time deal and boards abandoned untouched: `deal()` increments `session[mode]` on every deal, so the page opens showing "1 played" and repeated New board clicks inflate the count. The label ("boards played") vs. the counter (boards dealt) is a copy/semantics decision for the owner; the H1 fix removes the one path that inflated it without any board changing hands. Left as is.
+- N1 unchanged ("8,599 thresholds (levels 201–8,800)" inclusive is 8,600): still no APK or findings doc in the tree to settle which number is wrong (see N10). README repeats no threshold count, so no README change arises from it.
+- N2–N4, N6–N8, N10 unchanged (inline base64 hero, Google Fonts dependency, no meta description, 49 tab stops, dead vocabulary, two heartbreak definitions, unverifiable investigation numbers). Pass 2's cosmetic note (result-overlay deal path does not log) and uncapped `collapse()` loop also stand as recorded there.
+- Theoretical paths probed and left below the bar: `deal()` gives up after 60 run-free-but-dead board tries and `newBoardArray()` accepts a run-forming candy after 500 per-cell retries — both need astronomically unlikely random sequences to matter (0/8,000 dead boards measured in pass 2), and the player retains the New board button. Cascade waves after the first are counted but not animated wave-by-wave (`collapse()` settles all waves inside one timer); totals are correct since F1, so this is presentation, not wrong behaviour.
+
+### Verified sound (third pass)
+
+- Clean checkout: the tree is `index.html` + `README.md` + `tests/ember-checks.mjs` + this file. No build exists or is needed; the only references in `index.html` besides inline data are the Google Fonts preconnect/stylesheet URLs, with `system-ui` fallbacks and `display=swap`, so `file://` open works offline. All 39 ids defined in the markup; every `$("…")` reference in the script resolves (checked programmatically, none missing).
+- Harness is cwd-independent (resolves `index.html` from its own path via `import.meta.url`): run from the workspace root and from the repo root, both `88/88 passed`, exit 0; also passed from `/tmp` in a pre-fix baseline run (80/80). Only prerequisite is Node (v24.21.0 here); no `package.json`, install step, or network is needed.
+- README accuracy, line by line: version `v1.339.0.2` matches the page; "six claims" matches the six `CLAIMS` entries and filters (2 board / 2 money / 2 tuning); the four grade names match the page's status labels; "1,000-board test" matches the simulation (1,000 per mode, as the page copy states); "no King assets" was checked by decoding and viewing the inline hero WebP (197,048 bytes): it is an original illustration of glossy candies with a purple candy cut open to reveal gears — the same scene its `alt` text describes — not a King screenshot or asset. "GitHub Pages serves it at the repo URL" cannot be confirmed from this tree (no remote or Pages config in the copy); recorded under Unverified.
+- Script extracted from the edited `index.html` passes `node --check`; Python `html.parser` tag balance after edits: errors none, unclosed at EOF none.
+
+### Tests and checks — exact results (third pass)
+
+`tests/ember-checks.mjs` gained 8 checks (80 → 88): `setMode` guard present; clicking the active mode deals nothing; switching mode still deals once with correct `aria-pressed` and blurb; re-clicking the now-active mode deals nothing and logs nothing; `updateMeter` notes for stacked late-win (goal reached, no "hasn't started"), stacked squeeze-on pre-goal (unchanged), stacked early (unchanged), and stacked early win (goal reached). Pre-fix probes (Node, scratch script kept outside the repo at `/tmp/probe-pass3.mjs`): active-mode click dealt a board (`dealCalls=1`); stacked greedy 745 wins/1,000 with 330 late wins; 39 ids defined, 0 referenced-but-missing; only external references are the three Google Fonts URLs.
+
+- `node candy-crush-rea/tests/ember-checks.mjs` → `ember-checks: 88/88 passed`, exit 0 (this run's greedy fair simulation: wins=955, heartbreaks=31 per 1,000 in 910 ms; counts vary by run).
+- Repo-root invocation `node tests/ember-checks.mjs` → `88/88 passed`, exit 0 (wins=947, heartbreaks=31, 918 ms).
+- `node --check` on the script extracted from `index.html` → syntax OK; harness syntax check → OK.
+- HTML tag balance after edits → errors: none; unclosed at EOF: none.
+
+No build exists to run (static single-file page). Feasible checks above were run on this machine; nothing was faked.
+
+### Unverified, plainly (third pass)
+
+- Real-browser behaviour of H1/H2 (toggle clicks, meter note rendering, overlay timing) — pinned only against the Node fake DOM. No browser or emulator was started, per instructions.
+- GitHub Pages serving at the repo URL and the live Google Fonts fetch.
+- Every REA investigation claim against the actual APK (see N1, N10).
+
+### Files changed (third pass)
+
+- `index.html` — H1, H2 (now 1,062 lines, 322,779 bytes).
+- `tests/ember-checks.mjs` — third-pass section added (now 541 lines, 88 checks total).
+- `CHANGES-EMBER.md` — this section appended; passes 1–2 above unchanged.
+- `README.md` — unchanged (verified accurate).
+
+Nothing was committed, pushed, or re-pointed at a remote.
