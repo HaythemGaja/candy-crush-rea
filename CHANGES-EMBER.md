@@ -313,3 +313,64 @@ No build exists to run (static single-file page). Feasible checks above were run
 - `README.md` — unchanged (verified accurate).
 
 Nothing was committed, pushed, or re-pointed at a remote.
+
+---
+
+## Fourth pass — performance + accessibility, evidence first (appended)
+
+Scope: same tree, themes only — measurable waste and unreachable/inert controls. Passes 1–3 (F1–F13, G1–G8, H1–H2) were read and not redone; every item below was probed on the pre-fix code before any edit, and three probed candidates were rejected on their own numbers (see Found, not fixed). Baseline before edits: `ember-checks: 88/88 passed`, exit 0. `README.md` is untouched this pass. No commit, push, remote, browser, or emulator was touched. No `.git` directory exists in this workspace copy.
+
+### Fixes applied (fourth pass)
+
+- I1 The 1,000-board simulation froze the page on a full `findRuns()` build per candidate swap. `greedyPlay()` scored all 84 adjacent swaps per move by building `findRuns()`' string-keyed object (`"r,c"` keys, `split(",")` parsing) and allocated a fresh `dirs` table per cell; `anyMoveExists()` likewise built the full object to test non-emptiness. Measured on Node (best of 3, extracted pure functions): fair 871 ms, stacked 940 ms for 1,000 boards each — a ~1.8 s main-thread freeze behind the disabled Run button (G8), worse on slower hardware. Fix: `hasRun(b)` (L701), an early-exit boolean twin of `findRuns()` that allocates nothing and respects the same `>= 0` guard, now backs `anyMoveExists()` (L750); `matchScore(b, gType)` (L718) reproduces the greedy score (matched cells + 2 per goal cell) over a `Uint8Array` mark set; the greedy search gates on it — `var s = hasRun(b) ? matchScore(b, gType) : 0;` (L1048) — and hoists `dirs` out of the loops (L1033). Equivalence before the edit: 33,600 prototype swap checks and 400 boards, 0 mismatches; pinned in the harness on 6,720 swaps. Post-fix shipped timing (best of 3, Node): fair 529 ms, stacked 588 ms (~38% less freeze; harness single runs: 883 ms baseline → 549–592 ms). Simulation semantics are unchanged: same iteration order, same strict-`>` tie-breaking, same `collapseCount()` settles; win counts stay in the established range (952–967 fair per 1,000 across this pass's runs).
+- I2 The 49 board cells stayed in the tab order behind the result/offer overlays. G4 made clicks inert under an overlay, but nothing removed the cells from keyboard reach: a `grep` confirmed no `inert` anywhere and the only `disabled` toggles in the script are the Run button's. Fix: `boardEl.inert = true` at all three overlay shows in `endCheck()` (L892 win, L906 offer, L916 loss) and `boardEl.inert = false` where play resumes — in `deal()` before rendering (L971, which also covers New board / mode-switch / Deal-a-new-board recovery) and in the Take-the-deal handler before it re-renders and focuses the board (L1005). Inert sits on `#board` only, so the overlay buttons (siblings inside the panel) stay reachable, and G3's focus moves are unaffected. Browsers without `inert` support degrade to the pre-fix behaviour with G4's click guard still in force. The dead-board path shows no overlay and leaves the board interactive (pinned).
+- I3 A swap's outcome was announced nowhere. Probe on the extracted `trySwap()` (fake timers/DOM): a failed swap and a matched swap each produced 0 writes to any `aria-live` region and 0 `log()` calls — the only feedback was the focused cell's restored label and non-live HUD text a screen-reader user must navigate away to read (WCAG 4.1.3 status messages). Fix: a visually-hidden polite status region `#swapNote` (markup L440, `.sr-only` pattern L265) written by `trySwap()` — `"No match — swap undone."` (L941) on swap-back, `"Match made. N moves left."` (L945) on a counting swap. Terminal states still announce through `#labLog` as before; no visible change. Known limit: two identical consecutive failures replace the text with itself, which some screen readers may not re-announce.
+
+This pass's only visible change is none: the sim runs faster, tab order behind overlays closes, and swap status reaches assistive tech invisibly.
+
+### Removals (disclosed, fourth pass)
+
+None. No content, layout, or row-order changes; the only markup addition is the sr-only status paragraph, and the only deleted code is the greedy search's inline `findRuns()` scoring (replaced by the gated `matchScore()` call).
+
+### Found, not fixed (fourth pass, mechanism stated)
+
+- Font-weight trim probed and rejected on measurement: a selector audit showed Nunito 600 is declared by no rule (all explicit 600s are Fredoka), suggesting an unused download. Fetching the live Google Fonts CSS disproved the saving: every Nunito normal weight (400/600/700/800) and every Fredoka weight (500/600/700) resolves to one shared variable `.woff2` per subset (identical latin URL for all four Nunito weights), and browsers only download faces matching rendered text — so trimming the URL saves 0 requests and 0 bytes, and Fredoka 500 is in fact used (`.offer .price` sets Fredoka with inherited weight 400, which matches the 500 face). URL left byte-identical.
+- `render()` rebuild measured and left: one render creates 103 elements, 98 appends, 147 attribute writes (49 buttons + 49 spans), and a matched swap renders ≥3 times (~300+ nodes). At human tap/click rates that is well under a millisecond of DOM work per interaction in any browser; an in-place update rewrite would put F2's focus-restoration behaviour at risk for no measurable user gain.
+- `drawCandy()` fast path probed and rejected: 200,000 draws took 7 ms (Node) — the per-call weight array is not measurable waste.
+- Hero image is 2,240 px wide against a ≤1,020 px display (2.2×, appropriate for retina); N2's single-file trade-off stands. `fetchpriority`/`decoding` hints were not added: their benefit cannot be measured without a browser, and this pass adds nothing unmeasured.
+- Meter `progressbar` semantics (pass 2 note) stand: the value is carried by the adjacent `#meterPct` text and swap outcomes are announced as of I3; a role would need dual `aria-valuenow` sync for no new information.
+- Forced-colors mode: candies are identified by background colour plus inset shadow only (`.k0`–`.k5`, no border or text), so under Windows forced-colors the backgrounds are stripped and the board becomes indistinguishable for sighted users (cell `aria-label`s still verbalize colours). Unverifiable in this environment (no browser/device), and the remedy is new forced-colors styling — recorded here for a browser pass rather than guessed.
+- N6 (49 tab stops in normal play; I2 closes them only while an overlay is open — roving tabindex remains a new interaction), the 320 px cell-size note, N1–N4, N7–N8, and N10 are unchanged from passes 1–3.
+
+### Verified sound (fourth pass)
+
+- Tag balance clean after edits (Python `html.parser`: no errors, nothing unclosed); 40 ids (39 + `#swapNote`), no duplicates. Extracted script and harness both pass `node --check`.
+- Harness remains cwd-independent: `107/107 passed` from the workspace root and from the repo root, exit 0 both.
+- `greedyPlay()` still restores page state and never touches the live board (pass-1 pin, green); dealing-rate and cascade pins from passes 1–3 all green unchanged.
+
+### Tests and checks — exact results (fourth pass)
+
+`tests/ember-checks.mjs` gained 19 checks (88 → 107) and three extraction-scope updates for the new helpers: static pins (sr-only live region + clip CSS, both `swapNote` writes, exactly three `inert = true` sites, `inert = false` ordering in `deal()` and Take-the-deal, `hasRun` in `anyMoveExists`, gated greedy line, single hoisted `dirs`); `hasRun` ≡ `findRuns` non-emptiness on 254 boards (fresh, random fills, −1-holed boards, planted run, three −1s in a row); `matchScore` ≡ original score on 6,720 swaps; dead/live `anyMoveExists` fixtures; win/offer/loss overlays inerting and the dead board not; Take-the-deal un-inerting; failed/matched/stale-timer `swapNote` writes via extracted `trySwap()`. Pre-fix probes (Node, scratch scripts kept outside the repo at `/tmp/probe-pass4.mjs`, `/tmp/probe-pass4b.mjs`, `/tmp/probe-pass4c.mjs`, `/tmp/probe-pass4-final.mjs`): equivalence 33,600 swaps / 400 boards, 0 mismatches; greedy best-of-3 fair 871→529 ms, stacked 940→588 ms; `anyMoveExists` ×2,000 boards 10→5 ms; `drawCandy` ×200,000 = 7 ms; one `render()` = 103 creates/98 appends/147 attribute writes; failed and matched swaps = 0 live-region writes pre-fix; live Google Fonts CSS showing shared variable files per subset.
+
+- `node candy-crush-rea/tests/ember-checks.mjs` → `ember-checks: 107/107 passed`, exit 0 (greedy fair: wins=967, heartbreaks=23 in 592 ms this run; counts vary, the ≥800-wins assertion is the pin).
+- `node tests/ember-checks.mjs` (repo root) → `ember-checks: 107/107 passed`, exit 0 (wins=952, heartbreaks=30, 558 ms).
+- `node --check` on the script extracted from `index.html` → syntax OK; harness syntax check → OK.
+- HTML tag balance after edits → errors: none; unclosed at EOF: none.
+
+No build exists to run (static single-file page). Feasible checks above were run on this machine; nothing was faked.
+
+### Unverified, plainly (fourth pass)
+
+- Real-browser behaviour of `inert` tab exclusion and focus landing, screen-reader announcement of `#swapNote` (including the identical-text repeat limit), and the simulation's wall-clock time in a browser — pinned only against fake DOM/timers in Node. No browser or emulator was started.
+- Forced-colors rendering of the candy shapes (see above) — mechanism traced from CSS, not observed.
+- GitHub Pages serving and the live Google Fonts fetch (the CSS was fetched once to measure font files; page serving was not).
+- Every REA investigation claim against the actual APK (see N1, N10).
+
+### Files changed (fourth pass)
+
+- `index.html` — I1–I3 (now 1,109 lines, 324,651 bytes).
+- `tests/ember-checks.mjs` — fourth-pass section added, three extraction scopes extended (now 718 lines, 107 checks total).
+- `CHANGES-EMBER.md` — this section appended; passes 1–3 above unchanged.
+- `README.md` — unchanged.
+
+Nothing was committed, pushed, or re-pointed at a remote.

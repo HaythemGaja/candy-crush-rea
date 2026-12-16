@@ -79,13 +79,13 @@ check('README drops dangling findings-file reference', !readme.includes('Candy-C
 }
 
 /* ---------------- functional checks: pure game logic ---------------- */
-const pureNames = ['neededType', 'stackedActive', 'drawCandy', 'createsRun', 'newBoardArray', 'findRuns', 'anyMoveExists', 'collapse', 'collapseCount', 'greedyPlay'];
+const pureNames = ['neededType', 'stackedActive', 'drawCandy', 'createsRun', 'newBoardArray', 'findRuns', 'hasRun', 'matchScore', 'anyMoveExists', 'collapse', 'collapseCount', 'greedyPlay'];
 const pureCode = `
 let N = 7, TYPES = 5, START_MOVES = 25, GOAL_COUNT = 22;
 let movesLeft = 25, collected = 0, goalType = 0, mode = 'fair';
 function randType() { return Math.floor(Math.random() * TYPES); }
 ${pureNames.map(extract).join('\n')}
-return { newBoardArray, findRuns, anyMoveExists, collapse, drawCandy, greedyPlay,
+return { newBoardArray, findRuns, hasRun, matchScore, anyMoveExists, collapse, drawCandy, greedyPlay,
   assign: (s) => { if ('movesLeft' in s) movesLeft = s.movesLeft; if ('collected' in s) collected = s.collected; if ('goalType' in s) goalType = s.goalType; if ('mode' in s) mode = s.mode; },
   get: () => ({ movesLeft, collected, goalType, mode }) };
 `;
@@ -275,7 +275,7 @@ return { trySwap, setBoard: (b) => { board = b; }, getBoard: () => board,
   get: () => ({ movesLeft, busy, settleCalls, renderCalls }) };
 `;
   const tryTimers = makeTimers();
-  const T = new Function('setTimeout', trySwapCode)(tryTimers.setTimeout);
+  const T = new Function('setTimeout', '$', trySwapCode)(tryTimers.setTimeout, () => ({ textContent: '' }));
   check('stale-swap fixture board starts run-free', T.runsNow() === 0);
   T.trySwap(0, 4, 0, 5);
   const renderAfterSwap = T.get().renderCalls;
@@ -344,6 +344,7 @@ let session = { near: 0 };
 function updateTally() {}
 function log() {}
 ${extract('findRuns')}
+${extract('hasRun')}
 ${extract('anyMoveExists')}
 ${extract('endCheck')}
 return { endCheck, near: () => session.near, set: (s) => {
@@ -352,7 +353,7 @@ return { endCheck, near: () => session.near, set: (s) => {
   if ('collected' in s) collected = s.collected;
 } };
 `;
-  const E = new Function('$', endCode)((id) => endEls[id]);
+  const E = new Function('$', 'boardEl', endCode)((id) => endEls[id], { inert: false });
   const resetEnd = () => { for (const el of Object.values(endEls)) { el.focused = false; el._cls.clear(); el.style = {}; } };
   E.set({ mode: 'fair', movesLeft: 3, collected: 22 });
   check('win overlay shows and receives focus', E.endCheck() === true && endEls.result.classList.contains('show') && endEls.resultAgain.focused === true);
@@ -386,6 +387,7 @@ function render() { renderCalls++; }
 function deal() { dealCalls++; }
 function log() {}
 ${extract('findRuns')}
+${extract('hasRun')}
 ${extract('anyMoveExists')}
 ${handlerRegion}
 return { setBoard: (b) => { board = b; }, get: () => ({ movesLeft, spend: session.spend, renderCalls, dealCalls }) };
@@ -531,6 +533,181 @@ return { updateMeter, set: (s) => {
     UM.updateMeter();
     check('stacked early win also reads as goal reached, not squeeze pending',
       note().includes('goal reached'), note());
+  }
+}
+
+/* ---------------- fourth pass — performance + accessibility ---------------- */
+{
+  function makeEl4() {
+    const el = { className: '', style: {}, textContent: '', focused: false, listeners: {}, _cls: new Set() };
+    el.classList = {
+      add: (s) => { el._cls.add(s); },
+      remove: (s) => { el._cls.delete(s); },
+      contains: (s) => el._cls.has(s),
+    };
+    el.focus = () => { el.focused = true; };
+    el.addEventListener = (ev, fn) => { el.listeners[ev] = fn; };
+    return el;
+  }
+  const liveBoard4 = [[0,1,1,3,0,1,1],[4,1,2,4,1,1,2],[1,0,2,2,1,3,3],[2,2,3,4,3,0,2],[3,4,0,2,1,2,4],[0,1,0,4,1,2,3],[4,3,3,2,2,1,0]];
+  const deadBoard4 = Array.from({ length: 7 }, (_, r) => Array.from({ length: 7 }, (_, c) => (r + c) % 5));
+
+  /* static checks */
+  check('swap status region is a polite sr-only live region',
+    html.includes('id="swapNote" aria-live="polite"') && html.includes('.sr-only {') && html.includes('clip: rect(0 0 0 0)'));
+  check('trySwap announces both outcomes to the status region',
+    fnRegion('trySwap').includes('$("swapNote").textContent = "No match') &&
+    fnRegion('trySwap').includes('$("swapNote").textContent = "Match made. "'));
+  check('all three overlay shows inert the board', (script.match(/boardEl\.inert = true/g) || []).length === 3);
+  check('deal clears board inert before rendering',
+    fnRegion('deal').includes('boardEl.inert = false') &&
+    fnRegion('deal').indexOf('boardEl.inert = false') < fnRegion('deal').indexOf('render(null)'));
+  {
+    const obStart = script.indexOf('$("offerBuy").addEventListener');
+    const obRegion = script.slice(obStart, script.indexOf('$("offerQuit").addEventListener', obStart));
+    check('taking the deal clears board inert before focusing the board',
+      obRegion.includes('boardEl.inert = false') && obRegion.indexOf('boardEl.inert = false') < obRegion.indexOf('.focus()'));
+  }
+  check('anyMoveExists uses the early-exit hasRun scan', fnRegion('anyMoveExists').includes('var ok = hasRun(b);'));
+  check('greedy search gates scoring on hasRun', script.includes('var s = hasRun(b) ? matchScore(b, gType) : 0;'));
+  {
+    const gRegion = script.slice(script.indexOf('function greedyPlay('), script.indexOf('function collapseCount('));
+    check('greedy hoists the direction table out of the cell loop', (gRegion.match(/var dirs/g) || []).length === 1);
+  }
+
+  /* functional: hasRun / matchScore equivalence with the original findRuns-based logic */
+  {
+    let mismatches = 0, boards = 0;
+    const eq = (b) => { boards++; if (L.hasRun(b) !== (Object.keys(L.findRuns(b)).length > 0)) mismatches++; };
+    for (let i = 0; i < 100; i++) eq(L.newBoardArray(false));
+    for (let i = 0; i < 100; i++) eq(Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => Math.floor(Math.random() * 5))));
+    for (let i = 0; i < 50; i++) eq(Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => (Math.random() < 0.2 ? -1 : Math.floor(Math.random() * 5)))));
+    eq(deadBoard4);
+    eq(liveBoard4);
+    const planted = deadBoard4.map((row) => row.slice()); planted[6][0] = planted[6][1] = planted[6][2] = 1; eq(planted);
+    const holes = deadBoard4.map((row) => row.slice()); holes[0][0] = holes[0][1] = holes[0][2] = -1; eq(holes);
+    check('hasRun matches findRuns emptiness on fresh/random/holed boards', mismatches === 0, `boards=${boards} mismatches=${mismatches}`);
+  }
+  {
+    let checkedSwaps = 0, mismatches = 0;
+    const oracle = (b, gType) => {
+      const keys = Object.keys(L.findRuns(b));
+      let s = 0;
+      if (keys.length) { s = keys.length; keys.forEach((k) => { const p = k.split(','); if (b[+p[0]][+p[1]] === gType) s += 2; }); }
+      return s;
+    };
+    const boards = [];
+    for (let i = 0; i < 40; i++) boards.push(L.newBoardArray(false));
+    for (let i = 0; i < 40; i++) boards.push(Array.from({ length: 7 }, () => Array.from({ length: 7 }, () => Math.floor(Math.random() * 5))));
+    for (const b of boards) {
+      const gType = Math.floor(Math.random() * 5);
+      for (let r = 0; r < 7; r++) for (let c = 0; c < 7; c++) for (const [dr, dc] of [[0, 1], [1, 0]]) {
+        const r2 = r + dr, c2 = c + dc;
+        if (r2 >= 7 || c2 >= 7) continue;
+        const t = b[r][c]; b[r][c] = b[r2][c2]; b[r2][c2] = t;
+        if (L.matchScore(b, gType) !== oracle(b, gType)) mismatches++;
+        checkedSwaps++;
+        b[r2][c2] = b[r][c]; b[r][c] = t;
+      }
+    }
+    check('matchScore reproduces the original greedy score on every swap', mismatches === 0 && checkedSwaps > 4000, `swaps=${checkedSwaps} mismatches=${mismatches}`);
+  }
+  check('anyMoveExists still finds no move on the dead fixture and one on the live fixture',
+    L.anyMoveExists(deadBoard4) === false && L.anyMoveExists(liveBoard4) === true);
+
+  /* functional: overlays inert the board behind them */
+  {
+    const els4 = {};
+    for (const id of ['resultTitle', 'resultText', 'result', 'offerText', 'offer', 'reshuffle', 'resultAgain', 'offerBuy']) els4[id] = makeEl4();
+    const boardStub4 = { inert: false };
+    const endCode4 = `
+let N = 7, GOAL_COUNT = 22, mode = 'fair', movesLeft = 10, collected = 0, goalType = 1, score = 0;
+let board = ${JSON.stringify(deadBoard4)};
+let session = { near: 0 };
+function updateTally() {}
+function log() {}
+${extract('findRuns')}
+${extract('hasRun')}
+${extract('anyMoveExists')}
+${extract('endCheck')}
+return { endCheck, set: (s) => {
+  if ('mode' in s) mode = s.mode;
+  if ('movesLeft' in s) movesLeft = s.movesLeft;
+  if ('collected' in s) collected = s.collected;
+} };
+`;
+    const E4 = new Function('$', 'boardEl', endCode4)((id) => els4[id], boardStub4);
+    const reset4 = () => { for (const el of Object.values(els4)) { el.focused = false; el._cls.clear(); el.style = {}; } boardStub4.inert = false; };
+    E4.set({ mode: 'fair', movesLeft: 3, collected: 22 });
+    check('win overlay inerts the board behind it', E4.endCheck() === true && boardStub4.inert === true);
+    reset4();
+    E4.set({ mode: 'stacked', movesLeft: 0, collected: 19 });
+    check('offer overlay inerts the board behind it', E4.endCheck() === true && boardStub4.inert === true);
+    reset4();
+    E4.set({ mode: 'fair', movesLeft: 0, collected: 20 });
+    check('loss overlay inerts the board behind it', E4.endCheck() === true && boardStub4.inert === true);
+    reset4();
+    E4.set({ mode: 'fair', movesLeft: 5, collected: 0 });
+    check('dead board without overlay leaves the board interactive', E4.endCheck() === false && boardStub4.inert === false);
+  }
+
+  /* functional: taking the deal un-inerts the board */
+  {
+    const els5 = { offerBuy: makeEl4(), offer: makeEl4(), reshuffle: makeEl4() };
+    els5.reshuffle.style.display = 'none';
+    const board5 = { children: [makeEl4()], inert: true };
+    const obStart = script.indexOf('$("offerBuy").addEventListener');
+    const obRegion4 = script.slice(obStart, script.indexOf('$("offerQuit").addEventListener', obStart));
+    const obCode = `
+let N = 7, movesLeft = 0;
+let session = { spend: 0 };
+let board = ${JSON.stringify(liveBoard4)};
+function updateTally() {}
+function render() {}
+function log() {}
+${extract('findRuns')}
+${extract('hasRun')}
+${extract('anyMoveExists')}
+${obRegion4}
+return { get: () => ({ movesLeft }) };
+`;
+    const OB = new Function('$', 'boardEl', obCode)((id) => els5[id] || makeEl4(), board5);
+    els5.offer.classList.add('show');
+    els5.offerBuy.listeners.click();
+    check('taking the deal un-inerts the board and resumes play',
+      board5.inert === false && OB.get().movesLeft === 5 && !els5.offer.classList.contains('show'));
+  }
+
+  /* functional: swap outcomes go to the status region */
+  {
+    const timers4 = [];
+    const note4 = { textContent: '' };
+    const swapCode4 = `
+let N = 7, movesLeft = 20, busy = false, dealGen = 0;
+let board = ${JSON.stringify(liveBoard4)};
+function render() {}
+function settle(after) { after && after(); }
+function endCheck() {}
+function updateMeter() {}
+${extract('findRuns')}
+${extract('trySwap')}
+return { trySwap, setGen: (g) => { dealGen = g; }, setBusy: (v) => { busy = v; }, setBoard: (b) => { board = b; } };
+`;
+    const T4 = new Function('setTimeout', '$', swapCode4)((fn) => timers4.push(fn), () => note4);
+    T4.trySwap(0, 0, 0, 1);
+    timers4.shift()();
+    check('failed swap announces "No match" to the status region', note4.textContent === 'No match — swap undone.', note4.textContent);
+    note4.textContent = '';
+    T4.setBoard(JSON.parse(JSON.stringify(liveBoard4))); T4.setBusy(false);
+    T4.trySwap(0, 4, 0, 5);
+    timers4.shift()();
+    check('matched swap announces the match and moves left', note4.textContent === 'Match made. 19 moves left.', note4.textContent);
+    note4.textContent = 'unchanged';
+    T4.setBoard(JSON.parse(JSON.stringify(liveBoard4))); T4.setBusy(false);
+    T4.trySwap(0, 0, 0, 1);
+    T4.setGen(1);
+    timers4.shift()();
+    check('stale swap timer writes no status announcement', note4.textContent === 'unchanged');
   }
 }
 
